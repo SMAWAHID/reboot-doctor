@@ -1,0 +1,4 @@
+node_modules/
+bin/reboot-doctor.mjs
+*.tgz
+coverage/

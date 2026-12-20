@@ -1,0 +1,56 @@
+{
+  "name": "reboot-doctor",
+  "version": "0.1.0",
+  "description": "Will each app on this Linux server come back after a reboot? Reads pm2 dumps, systemd units and Docker restart policies without running pm2 or changing anything.",
+  "author": "Syed Mawahid",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SMAWAHID/reboot-doctor.git"
+  },
+  "homepage": "https://github.com/SMAWAHID/reboot-doctor#readme",
+  "bugs": {
+    "url": "https://github.com/SMAWAHID/reboot-doctor/issues"
+  },
+  "keywords": [
+    "pm2",
+    "systemd",
+    "docker",
+    "reboot",
+    "server",
+    "devops",
+    "linux",
+    "audit"
+  ],
+  "type": "module",
+  "bin": {
+    "reboot-doctor": "bin/reboot-doctor.mjs"
+  },
+  "files": [
+    "bin/reboot-doctor.mjs",
+    "LICENSE",
+    "README.md"
+  ],
+  "os": [
+    "linux"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.17.0",
+    "tsx": "^4.23.16",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^5.1.2"
+  }
+}
