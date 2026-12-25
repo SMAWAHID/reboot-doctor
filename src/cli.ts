@@ -22,6 +22,7 @@ const WHY: Record<BootReason, string> = {
   'startup-home-unclear': 'a pm2 startup unit is enabled but which home it resurrects could not be read',
   'no-dump': 'this pm2 home has no saved list (dump.pm2), so a resurrect brings back nothing',
   'not-saved': 'running now, but not in the saved list (dump.pm2), so a resurrect will not start it',
+  'saved-stopped': 'it was stopped when the list (dump.pm2) was last saved, so a resurrect brings it back stopped',
   'dump-unreadable': 'the saved list (dump.pm2) could not be read by this user',
   'dump-too-large': 'the saved list (dump.pm2) is over the size this tool reads',
   'dump-unparseable': 'the saved list (dump.pm2) is not valid JSON',
@@ -41,7 +42,7 @@ const WHY: Record<BootReason, string> = {
 /** A command a person can check and run. Always names the app; never acts on "all". */
 function fixFor(app: DoctorApp): string | null {
   switch (app.why) {
-    case 'not-saved': case 'no-dump':
+    case 'not-saved': case 'saved-stopped': case 'no-dump':
       return `pm2 ls  (as this home's user; confirm every app that should come back is online, ${app.name} included), then pm2 save`;
     case 'no-startup':
       return 'pm2 startup  (as the home\'s user; it prints one sudo command to run), then pm2 ls and pm2 save';

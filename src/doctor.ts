@@ -10,8 +10,9 @@ import { restartPolicyOf, type ContainerList } from './docker.js';
  * systemd already keep. The questions and where each answer is read:
  *
  *   pm2      a startup unit for the user whose home it is, enabled — the link systemctl enable makes
- *            in /etc/systemd/system/<target>.wants — that resurrects THIS home; and the app's name in
- *            that home's dump.pm2, which is the list a resurrect brings back.
+ *            in /etc/systemd/system/<target>.wants — that resurrects THIS home; and the app in that
+ *            home's dump.pm2, which is the list a resurrect brings back, saved while not stopped:
+ *            pm2 lists an app saved as stopped again after a reboot, but does not start it.
  *   systemd  an app process (node, python and the like) in a .service of its own, and that unit
  *            linked into a .wants directory.
  *   Docker   only when this tool may read Docker at all (--docker, and the user must be able to read the Docker socket): the container's restart
@@ -23,8 +24,8 @@ import { restartPolicyOf, type ContainerList } from './docker.js';
  * unreadable systemd directory says so.
  *
  * dump.pm2 is the one file here that holds secrets: pm2 saves every app's full environment in it. It
- * is read only for the `name` of each entry. The parsed text exists inside dumpNames and nowhere
- * else; nothing from it but names is kept, returned, logged or cached, a parse error's message is
+ * is read only for each entry's `name` and whether its `status` is stopped. The parsed text exists inside dumpNames and nowhere
+ * else; nothing from it but names (and which of them are stopped) is kept, returned, logged or cached, a parse error's message is
  * never used (current Node quotes the text around the fault), and the read is capped in size.
  */
 
@@ -33,7 +34,7 @@ export type BootState = 'survives' | 'will-not-return' | 'unknown';
 /** Why, for each runtime. bin/cli.ts words each one. */
 export type BootReason =
   // pm2
-  | 'saved' | 'no-startup' | 'startup-other-home' | 'startup-home-unclear' | 'no-dump' | 'not-saved'
+  | 'saved' | 'no-startup' | 'startup-other-home' | 'startup-home-unclear' | 'no-dump' | 'not-saved' | 'saved-stopped'
   | 'dump-unreadable' | 'dump-too-large' | 'dump-unparseable' | 'owner-unknown'
   // systemd
   | 'unit-enabled' | 'unit-not-enabled'
@@ -172,24 +173,25 @@ async function realIn(root: string, path: string): Promise<string> {
   return real.startsWith(base) ? (real.slice(base.length).replace(/\\/g, '/') || '/') : path;
 }
 
-// ── dump.pm2, names only ────────────────────────────────────────────────────────
+// ── dump.pm2, names and stopped ones only ────────────────────────────────────────────────────────
 
 export type DumpNames =
-  | { kind: 'ok'; names: Set<string> }
+  /** `stopped`: the names whose every saved entry is stopped. A subset of `names`. */
+  | { kind: 'ok'; names: Set<string>; stopped: Set<string> }
   | { kind: 'absent' | 'unreadable' | 'too-large' | 'unparseable' };
 
 /**
- * The cache is the NAMES of the last dump read for each home, keyed by its size and mtime, so a dump
- * that has not changed is not parsed again every minute. Only names: nothing else from the file
+ * The cache is the names of the last dump read for each home, and which are stopped, keyed by its size and mtime, so a dump
+ * that has not changed is not parsed again every minute. Nothing else from the file
  * outlives the call that read it.
  */
-const dumpCache = new Map<string, { size: number; mtimeMs: number; names: Set<string> }>();
+const dumpCache = new Map<string, { size: number; mtimeMs: number; names: Set<string>; stopped: Set<string> }>();
 
 /**
  * The app names in a pm2 home's dump.pm2 — the list `pm2 resurrect` brings back after a reboot.
  *
- * The file holds every app's full environment. It is read here, capped, parsed, and reduced to the
- * `name` of each entry before this returns; the parsed array goes out of scope with the call.
+ * The file holds every app's full environment. It is read here, capped, parsed, and reduced to
+ * each entry's `name` and whether it is stopped before this returns; the parsed array goes out of scope with the call.
  */
 export async function dumpNames(home: string, root = '/'): Promise<DumpNames> {
   const path = inRoot(root, `${home}/dump.pm2`);
@@ -202,7 +204,7 @@ export async function dumpNames(home: string, root = '/'): Promise<DumpNames> {
   if (!info.isFile()) return { kind: 'unreadable' };
   if (info.size > MAX_DUMP_BYTES) return { kind: 'too-large' };
   const cached = dumpCache.get(path);
-  if (cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs) return { kind: 'ok', names: new Set(cached.names) };
+  if (cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs) return { kind: 'ok', names: new Set(cached.names), stopped: new Set(cached.stopped) };
 
   let text: string;
   try {
@@ -212,25 +214,31 @@ export async function dumpNames(home: string, root = '/'): Promise<DumpNames> {
   }
   if (text.length > MAX_DUMP_BYTES) return { kind: 'too-large' };
   const names = new Set<string>();
+  const starts = new Set<string>();
   try {
     const parsed: unknown = JSON.parse(text);
     if (!Array.isArray(parsed)) return { kind: 'unparseable' };
     for (const entry of parsed.slice(0, 1000)) {
-      const name = (entry as { name?: unknown } | null)?.name;
-      if (typeof name === 'string' && APP_NAME.test(name)) names.add(name);
+      const { name, status } = (entry ?? {}) as { name?: unknown; status?: unknown };
+      if (typeof name !== 'string' || !APP_NAME.test(name)) continue;
+      names.add(name);
+      // pm2's resurrect starts every entry except one whose status is exactly this (God.prepare).
+      if (status !== 'stopped') starts.add(name);
     }
   } catch {
     // The message is deliberately dropped: it can quote the file, and the file is secrets.
     return { kind: 'unparseable' };
   }
+  const stopped = new Set([...names].filter((n) => !starts.has(n)));
   if (dumpCache.size > 32) dumpCache.clear();
-  dumpCache.set(path, { size: info.size, mtimeMs: info.mtimeMs, names: new Set(names) });
-  return { kind: 'ok', names };
+  dumpCache.set(path, { size: info.size, mtimeMs: info.mtimeMs, names: new Set(names), stopped: new Set(stopped) });
+  return { kind: 'ok', names, stopped };
 }
 
 // ── the verdicts ────────────────────────────────────────────────────────────────
 
 type Verdict = { boot: BootState; why: BootReason };
+type SavedList = Extract<DumpNames, { kind: 'ok' }>;
 
 /**
  * Whether the apps of one pm2 home come back after a reboot: one answer for the home (no startup
@@ -239,7 +247,7 @@ type Verdict = { boot: BootState; why: BootReason };
 async function pm2HomeVerdict(
   home: Pm2HomeRead,
   ctx: { root: string; systemd: boolean; enabled: Set<string> | null; users: Map<number, { name: string; home: string }> },
-): Promise<Verdict | Set<string>> {
+): Promise<Verdict | SavedList> {
   if (!ctx.systemd) return { boot: 'unknown', why: 'no-systemd' };
   if (ctx.enabled === null) return { boot: 'unknown', why: 'units-unreadable' };
   const user = home.uid === null ? undefined : ctx.users.get(home.uid);
@@ -258,7 +266,7 @@ async function pm2HomeVerdict(
 
   const dump = await dumpNames(home.path, ctx.root);
   switch (dump.kind) {
-    case 'ok': return dump.names;
+    case 'ok': return dump;
     case 'absent': return { boot: 'will-not-return', why: 'no-dump' };
     case 'unreadable': return { boot: 'unknown', why: 'dump-unreadable' };
     case 'too-large': return { boot: 'unknown', why: 'dump-too-large' };
@@ -327,7 +335,7 @@ export async function doctorReport(input: {
   let truncated = input.pm2.homes.length > MAX_DOCTOR_HOMES || input.units.size >= MAX_UNITS;
   const apps: DoctorApp[] = [];
 
-  const verdicts = new Map<string, Verdict | Set<string>>();
+  const verdicts = new Map<string, Verdict | SavedList>();
   for (const home of homes) {
     if (home.apps !== null) verdicts.set(home.path, await pm2HomeVerdict(home, ctx));
   }
@@ -336,9 +344,10 @@ export async function doctorReport(input: {
     const index = homes.findIndex((h) => h.path === app.home);
     const verdict = verdicts.get(app.home);
     if (index < 0 || !verdict || !APP_NAME.test(app.name)) continue;
-    const boot: Verdict = verdict instanceof Set
-      ? (verdict.has(app.name) ? { boot: 'survives', why: 'saved' } : { boot: 'will-not-return', why: 'not-saved' })
-      : verdict;
+    const boot: Verdict = 'boot' in verdict ? verdict
+      : !verdict.names.has(app.name) ? { boot: 'will-not-return', why: 'not-saved' }
+        : verdict.stopped.has(app.name) ? { boot: 'will-not-return', why: 'saved-stopped' }
+          : { boot: 'survives', why: 'saved' };
     apps.push({ runtime: 'pm2', name: app.name, ...boot, home: index, starts: startsOf(app) });
   }
 

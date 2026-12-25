@@ -204,6 +204,24 @@ describe('will each app come back after a reboot', () => {
     expect(out.apps[0]).toMatchObject({ boot: 'survives', why: 'saved' });
   });
 
+  it('says an app saved as stopped will not return, though it runs now and its name is saved', async () => {
+    const out = await report(bootable({ dump: [{ name: 'api', status: 'stopped' }, { name: 'web', status: 'online' }] }).root);
+    expect(out.apps.map((a) => [a.name, a.boot, a.why])).toEqual([['api', 'will-not-return', 'saved-stopped'], ['web', 'survives', 'saved']]);
+  });
+
+  it('counts an app as returning when any saved instance starts, and when it was saved errored: pm2 skips only stopped', async () => {
+    const m = bootable({ dump: [{ name: 'api', status: 'stopped' }, { name: 'api', status: 'online' }, { name: 'web', status: 'errored' }] });
+    const first = await report(m.root);
+    expect(first.apps.map((a) => a.why)).toEqual(['saved', 'saved']);
+  });
+
+  it('gives the same stopped answer from the cached names on the next read', async () => {
+    const m = bootable({ dump: [{ name: 'api', status: 'stopped' }] });
+    expect((await report(m.root)).apps).toEqual((await report(m.root)).apps);
+    const again = await dumpNames('/home/u/.pm2', m.root);
+    expect(again.kind === 'ok' && [...again.stopped]).toEqual(['api']);
+  });
+
   it('says nothing was saved when there is no dump.pm2 at all', async () => {
     const out = await report(bootable({ dump: null }).root);
     expect(out.apps.every((a) => a.why === 'no-dump' && a.boot === 'will-not-return')).toBe(true);
@@ -223,7 +241,7 @@ describe('will each app come back after a reboot', () => {
   });
 });
 
-describe('dump.pm2 is read for names and nothing else', () => {
+describe('dump.pm2 is read for names, and which are stopped, and nothing else', () => {
   it('never lets a value from the dump or the unit file into the report', async () => {
     const m = bootable();
     const body = JSON.stringify(await report(m.root));

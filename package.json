@@ -1,6 +1,6 @@
 {
   "name": "reboot-doctor",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Will each app on this Linux server come back after a reboot? Reads pm2 dumps, systemd units and Docker restart policies without running pm2 or changing anything.",
   "author": "Syed Mawahid",
   "license": "MIT",
